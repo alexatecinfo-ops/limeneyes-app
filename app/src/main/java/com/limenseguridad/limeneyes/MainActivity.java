@@ -1,8 +1,15 @@
 package com.limenseguridad.limeneyes;
 
+import android.Manifest;
 import android.app.Dialog;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.pm.PackageManager;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.google.firebase.messaging.FirebaseMessaging;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.Set;
@@ -119,9 +126,11 @@ public class MainActivity extends AppCompatActivity {
     private static final String BASE_URL = "https://eyes.limenseguridad.com";
     private static final String PREFS_NAME = "LimenEyesPrefs";
     private static final String KEY_COMPACT_HOME = "compact_home_mode";
-    private static final String APP_VERSION_NAME = "2.5.8-beta";
+    private static final String APP_VERSION_NAME = "2.5.9";
     private float currentPlaybackSpeed = 1.0f;
     private boolean autoSwitchedToHd = false;
+    private boolean camAlertsEnabled = true;
+    private int pendingOpenCamId = -1;
 
     // Paleta Oficial Limen Seguridad (Obsidian / Slate / Electric Blue & Cyan)
     private static final String COLOR_BG_MAIN      = "#080B14";
@@ -322,6 +331,12 @@ public class MainActivity extends AppCompatActivity {
             currentUserRole = prefs.getString("userRole", "");
             isHomeCompactMode = prefs.getBoolean(KEY_COMPACT_HOME, false);
             currentSubtype = prefs.getInt("default_subtype", 1);
+            camAlertsEnabled = prefs.getBoolean("cam_alerts_enabled", true);
+
+            if (getIntent() != null && getIntent().hasExtra("extra_open_cam_id")) {
+                pendingOpenCamId = getIntent().getIntExtra("extra_open_cam_id", -1);
+            }
+            ensureNotificationChannelAndPermission();
 
             logAppEvent("Sistema Limen Seguridad activo");
 
@@ -345,6 +360,102 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Throwable t) {
             reportCrashToServer("onCreate error", t);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.hasExtra("extra_open_cam_id")) {
+            int cid = intent.getIntExtra("extra_open_cam_id", -1);
+            if (cid > 0) {
+                pendingOpenCamId = cid;
+                tryOpenPendingAlertCamera();
+            }
+        }
+    }
+
+    private void ensureNotificationChannelAndPermission() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    NotificationChannel ch = new NotificationChannel(
+                            LimenMessagingService.CHANNEL_ID,
+                            "Alertas de Detección LimenEyes",
+                            NotificationManager.IMPORTANCE_HIGH
+                    );
+                    ch.setDescription("Notificaciones de detección de humanos, vehículos y movimiento con captura");
+                    ch.enableVibration(true);
+                    nm.createNotificationChannel(ch);
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7021);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void registerFcmTokenWithServer() {
+        if (authToken == null || authToken.isEmpty()) return;
+        try {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (!task.isSuccessful()) return;
+                String fcmToken = task.getResult();
+                if (fcmToken == null || fcmToken.isEmpty()) return;
+                if (prefs != null) prefs.edit().putString("fcm_token", fcmToken).apply();
+                executor.execute(() -> LimenMessagingService.sendTokenToServer(authToken, fcmToken));
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "FCM token init warning: " + t.getMessage());
+        }
+    }
+
+    private void loadAlertPrefsFromServer() {
+        if (authToken == null || authToken.isEmpty()) return;
+        executor.execute(() -> {
+            try {
+                HttpResponse resp = httpGet(BASE_URL + "/api/push/prefs", authToken);
+                if (resp.code == 200 && resp.body != null) {
+                    JSONObject j = new JSONObject(resp.body);
+                    boolean enabled = j.optBoolean("cam_alerts_enabled", true);
+                    camAlertsEnabled = enabled;
+                    if (prefs != null) prefs.edit().putBoolean("cam_alerts_enabled", enabled).apply();
+                    mainHandler.post(() -> {
+                        if (currentTab == 3) showProfileScreen();
+                    });
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void toggleCamAlertsPref() {
+        final boolean newState = !camAlertsEnabled;
+        camAlertsEnabled = newState;
+        if (prefs != null) prefs.edit().putBoolean("cam_alerts_enabled", newState).apply();
+        Toast.makeText(this, newState ? "Alertas de detección ACTIVADAS" : "Alertas de detección SILENCIADAS", Toast.LENGTH_SHORT).show();
+        if (currentTab == 3) showProfileScreen();
+        executor.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put("cam_alerts_enabled", newState);
+                httpPostJson(BASE_URL + "/api/push/prefs", body.toString(), authToken);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void tryOpenPendingAlertCamera() {
+        if (pendingOpenCamId <= 0 || allCameras.isEmpty()) return;
+        final int targetId = pendingOpenCamId;
+        for (CameraItem c : allCameras) {
+            if (c.id == targetId) {
+                pendingOpenCamId = -1;
+                mainHandler.post(() -> showLiveViewScreen(c, null, c.getGroupTitle()));
+                return;
+            }
         }
     }
 
@@ -1009,6 +1120,9 @@ public class MainActivity extends AppCompatActivity {
 
         // Renderizar inmediatamente la UI con los equipos y canales conocidos
         showHomeScreen();
+        registerFcmTokenWithServer();
+        loadAlertPrefsFromServer();
+        tryOpenPendingAlertCamera();
 
         // 2. Sincronización en segundo plano con el servidor
         executor.execute(() -> {
@@ -2963,6 +3077,7 @@ public class MainActivity extends AppCompatActivity {
         scLp.bottomMargin = dp(16);
 
         statusCard.addView(createProfileRow(LimenIcons.ICON_VIDEO, "Canales autorizados", allCameras.size() + " cámaras"));
+        statusCard.addView(createProfileRow(camAlertsEnabled ? LimenIcons.ICON_VOLUME_ON : LimenIcons.ICON_VOLUME_OFF, "Alertas de detección", camAlertsEnabled ? "ACTIVADAS (Tocar para silenciar)" : "SILENCIADAS (Tocar para activar)", this::toggleCamAlertsPref));
         statusCard.addView(createProfileRow(LimenIcons.ICON_GRID_9, "Vistas en directo", "1CH · 4CH · 9CH (16:9)"));
         statusCard.addView(createProfileRow(LimenIcons.ICON_SERVER, "Servidor Central", "eyes.limenseguridad.com"));
         statusCard.addView(createProfileRow(LimenIcons.ICON_SHIELD, "Cifrado & Transporte", "TLS v1.3 · P2P Seguro"));

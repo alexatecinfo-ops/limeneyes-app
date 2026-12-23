@@ -11,8 +11,8 @@ android {
         applicationId 'com.limenseguridad.limeneyes'
         minSdk 24
         targetSdk 34
-        versionCode 24
-        versionName '2.5.8-beta'
+        versionCode 25
+        versionName '2.5.9'
 
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
@@ -62,5 +62,6 @@ dependencies {
     // Firebase & Native Google Sign-In
     implementation platform('com.google.firebase:firebase-bom:33.7.0')
     implementation 'com.google.firebase:firebase-analytics'
+    implementation 'com.google.firebase:firebase-messaging'
     implementation 'com.google.android.gms:play-services-auth:21.1.0'
 }
