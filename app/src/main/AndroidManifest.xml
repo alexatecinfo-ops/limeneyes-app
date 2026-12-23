@@ -16,6 +16,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LimenEyes"
         android:usesCleartextTraffic="false"
+        android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         tools:targetApi="31">
         

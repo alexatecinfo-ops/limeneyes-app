@@ -23,14 +23,30 @@ jobs:
         distribution: 'temurin'
         cache: gradle
 
+    - name: Set up Go for ARMv7 P2P binary
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.23'
+
+    - name: Prepare Native P2P Engine (libdh_fwd.so for arm64-v8a & armeabi-v7a)
+      run: |
+        mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+        curl -fSL -o app/src/main/jniLibs/arm64-v8a/libdh_fwd.so \
+          "https://github.com/undervolter/dh-fwd/releases/download/v0.2.1/dh-fwd_linux_arm64"
+        chmod +x app/src/main/jniLibs/arm64-v8a/libdh_fwd.so
+        git clone --depth 1 https://github.com/undervolter/dh-fwd.git /tmp/dh-fwd-src && \
+          (cd /tmp/dh-fwd-src && CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags="-s -w" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/libdh_fwd.so" .) && \
+          chmod +x app/src/main/jniLibs/armeabi-v7a/libdh_fwd.so || true
+        ls -lh app/src/main/jniLibs/arm64-v8a/ app/src/main/jniLibs/armeabi-v7a/
+
     - name: Grant Execute Permission for Gradlew
       run: chmod +x gradlew
 
     - name: Build APKs (Release & Debug)
       run: |
         ./gradlew assembleRelease assembleDebug --stacktrace
-        cp app/build/outputs/apk/release/app-release.apk LimenEyes_v2.5.9.apk
-        cp app/build/outputs/apk/debug/app-debug.apk LimenEyes_v2.5.9_debug.apk
+        cp app/build/outputs/apk/release/app-release.apk LimenEyes_v3.0.0.apk
+        cp app/build/outputs/apk/debug/app-debug.apk LimenEyes_v3.0.0_debug.apk
 
     - name: Upload Release Artifact
       uses: actions/upload-artifact@v4
@@ -40,22 +56,23 @@ jobs:
 
     - name: Delete old release tag if exists
       run: |
-        gh release delete v2.5.9 --yes || true
-        git push origin :refs/tags/v2.5.9 || true
+        gh release delete v3.0.0 --yes || true
+        git push origin :refs/tags/v3.0.0 || true
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Create GitHub Release v2.5.9
+    - name: Create GitHub Release v3.0.0
       uses: softprops/action-gh-release@v2
       with:
-        tag_name: v2.5.9
-        name: "LIMEN EYES v2.5.9 - Playback Grabaciones & Performance"
+        tag_name: v3.0.0
+        name: "LIMEN EYES v3.0.0 - Motor P2P Directo (Velocidad DMSS)"
         body: |
-          ### 📱 LIMEN EYES v2.5.9 - Plataforma Oficial de Monitoreo
-          - **Módulo de Grabaciones (Playback HDD)**: Lógica on-demand con regla de tiempo 24h interactiva y selector rápido.
-          - **Compilación Release Firmada**: Certificación oficial de seguridad V1/V2 para instalación instantánea sin bloqueos de Play Protect.
+          ### 📱 LIMEN EYES v3.0.0 - Motor P2P Directo en el Celular
+          - **Conexión P2P Directa (`libdh_fwd.so` con `--race`):** conecta el celular directo al DVR Dahua sin pasar por servidor puente ni Cloudflare.
+          - **Fallback automático al Servidor Limen:** 100% compatible con Aprica/XMeye y redes restringidas.
+          - **Notificaciones Push FCM con captura** y botón Silenciar sincronizado con Limen One.
         files: |
-          LimenEyes_v2.5.9.apk
-          LimenEyes_v2.5.9_debug.apk
+          LimenEyes_v3.0.0.apk
+          LimenEyes_v3.0.0_debug.apk
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

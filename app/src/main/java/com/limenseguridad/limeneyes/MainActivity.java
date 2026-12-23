@@ -126,7 +126,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String BASE_URL = "https://eyes.limenseguridad.com";
     private static final String PREFS_NAME = "LimenEyesPrefs";
     private static final String KEY_COMPACT_HOME = "compact_home_mode";
-    private static final String APP_VERSION_NAME = "2.5.9";
+    private static final String APP_VERSION_NAME = "3.0.0";
     private float currentPlaybackSpeed = 1.0f;
     private boolean autoSwitchedToHd = false;
     private boolean camAlertsEnabled = true;
@@ -209,6 +209,17 @@ public class MainActivity extends AppCompatActivity {
         public int canal;
         public String clienteNombre;
         public String marca;
+        public String tipoConexion;
+        public String usuario;
+        public String password;
+
+        public boolean isDahuaP2p() {
+            if (sn == null || sn.trim().length() < 8) return false;
+            String tc = tipoConexion != null ? tipoConexion.toLowerCase(Locale.ROOT) : "";
+            String m = marca != null ? marca.toLowerCase(Locale.ROOT) : "";
+            if (tc.contains("aprica") || m.contains("aprica") || m.contains("xmeye")) return false;
+            return true;
+        }
 
         public String getGroupTitle() {
             if (clienteNombre != null && !clienteNombre.trim().isEmpty()) {
@@ -1095,6 +1106,9 @@ public class MainActivity extends AppCompatActivity {
             item.canal = o.optInt("canal", 1);
             item.clienteNombre = o.optString("cliente_nombre", "");
             item.marca = o.optString("marca", "Dahua");
+            item.tipoConexion = o.optString("tipo_conexion", "dahua_p2p");
+            item.usuario = o.optString("usuario", "admin");
+            item.password = o.optString("password", "");
             list.add(item);
         }
         return list;
@@ -1145,17 +1159,19 @@ public class MainActivity extends AppCompatActivity {
                                 .apply();
                     }
 
-                    // Pre-warming para clientes (no-admin): despertar su DVR al abrir la app
+                    // Pre-warming para clientes (no-admin): despertar su DVR directo desde el celular (DMSS speed)
                     boolean isAdminRole = "admin".equalsIgnoreCase(currentUserRole) || "operador".equalsIgnoreCase(currentUserRole);
                     if (!isAdminRole) {
+                        LocalP2pManager localP2p = LocalP2pManager.getInstance(MainActivity.this);
                         Set<String> clientSns = new HashSet<>();
                         for (CameraItem it : loaded) {
-                            if (it.sn != null && !it.sn.trim().isEmpty()) {
-                                clientSns.add(it.sn.trim());
+                            if (it.isDahuaP2p() && clientSns.add(it.sn.trim().toUpperCase(Locale.ROOT))) {
+                                if (localP2p.isSupported()) {
+                                    localP2p.prewarmAsync(it.sn, it.usuario, it.password);
+                                } else {
+                                    prewarmDvrConnection(it.sn);
+                                }
                             }
-                        }
-                        for (String s : clientSns) {
-                            prewarmDvrConnection(s);
                         }
                     }
 
@@ -3506,6 +3522,29 @@ public class MainActivity extends AppCompatActivity {
         final int requestedSubtype = currentSubtype;
 
         executor.execute(() -> {
+            // 1. MOTOR P2P DIRECTO EN EL CELULAR (Velocidad DMSS: 0 saltos por servidor / Cloudflare)
+            LocalP2pManager localP2p = LocalP2pManager.getInstance(MainActivity.this);
+            if (cam.isDahuaP2p() && localP2p.isSupported()) {
+                try {
+                    int localPort = localP2p.ensureTunnel(cam.sn, cam.usuario, cam.password, 11000);
+                    if (holder.requestId != currentReqId) return;
+                    String u = Uri.encode((cam.usuario != null && !cam.usuario.isEmpty()) ? cam.usuario : "admin");
+                    String p = Uri.encode(cam.password != null ? cam.password : "");
+                    String rtspUrl = "rtsp://" + u + ":" + p + "@127.0.0.1:" + localPort
+                            + "/cam/realmonitor?channel=" + Math.max(1, cam.canal) + "&subtype=" + requestedSubtype;
+                    Log.d(TAG, "P2P Directo listo para cam " + cam.id + " (" + cam.sn + ") -> 127.0.0.1:" + localPort);
+                    mainHandler.post(() -> {
+                        if (holder.requestId == currentReqId) {
+                            startNativeExoPlayer(holder, rtspUrl, cam.id);
+                        }
+                    });
+                    return;
+                } catch (Exception localErr) {
+                    Log.w(TAG, "P2P Directo no pudo conectar (" + localErr.getMessage() + "), usando fallback Servidor Limen...");
+                }
+            }
+
+            // 2. FALLBACK AUTOMATICO AL SERVIDOR LIMEN (para Aprica/XMeye o redes restringidas)
             try {
                 JSONObject reqBody = new JSONObject();
                 reqBody.put("subtype", requestedSubtype);
@@ -3596,7 +3635,16 @@ public class MainActivity extends AppCompatActivity {
             }
 
             MediaItem mediaItem = MediaItem.fromUri(Uri.parse(streamUrl));
-            holder.player.setMediaItem(mediaItem);
+            if (streamUrl != null && streamUrl.startsWith("rtsp://")) {
+                androidx.media3.exoplayer.rtsp.RtspMediaSource rtspSource =
+                        new androidx.media3.exoplayer.rtsp.RtspMediaSource.Factory()
+                                .setForceUseRtpTcp(true)
+                                .setTimeoutMs(10000)
+                                .createMediaSource(mediaItem);
+                holder.player.setMediaSource(rtspSource);
+            } else {
+                holder.player.setMediaItem(mediaItem);
+            }
             holder.player.prepare();
             holder.player.setPlayWhenReady(!isAllPaused);
         } catch (Throwable t) {
@@ -3642,6 +3690,15 @@ public class MainActivity extends AppCompatActivity {
             playbackPlayer = null;
             cleanPlaybackCache();
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        releaseAllPlayers();
+        try {
+            LocalP2pManager.getInstance(this).shutdownAll();
+        } catch (Throwable ignored) {}
+        super.onDestroy();
     }
 
     private void reportCrashToServer(String context, Throwable t) {
