@@ -3743,12 +3743,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onDestroy() {
-        releaseAllPlayers();
-        super.onDestroy();
-    }
-
-    @Override
     public void onBackPressed() {
         if (isLandscapeFullscreen) {
             toggleLandscapeFullscreen();
